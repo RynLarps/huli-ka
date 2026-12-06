@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+model.pkl
+data/uci.zip
+.DS_Store
