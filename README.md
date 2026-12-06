@@ -13,6 +13,13 @@ looks ok     1%  Pre, ml tayo mamaya? 9pm
 ## run it
 
 ```
+bash run.sh                    # sets everything up the first time, then type texts to check
+bash run.sh "your text here"   # check one text
+```
+
+or by hand:
+
+```
 python3 -m venv .venv
 .venv/bin/pip install scikit-learn pandas numpy
 
