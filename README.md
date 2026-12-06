@@ -1,4 +1,6 @@
-# ph sms scam detector
+# huli ka
+
+*huli ka* = "gotcha". a scam text detector for the philippines.
 
 spots scam texts, the kind filipinos actually get: gcash "wrong send", fake j&t parcels, "ma nasira phone ko pa-load", part time jobs that pay 3k a day, online casino bonuses. works on english, tagalog and taglish.
 
