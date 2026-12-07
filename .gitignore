@@ -3,3 +3,6 @@ __pycache__/
 model.pkl
 data/uci.zip
 .DS_Store
+data/real/
+data/real_train.tsv
+data/real_test.tsv

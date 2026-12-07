@@ -10,7 +10,12 @@ messages you actually care about.
   4. English + PH weighted: same as 3, but each PH text counts PH_WEIGHT times,
      so 5.5k English texts don't drown out ~100 Taglish ones
 
-    .venv/bin/python train.py
+v2 adds real PH texts from Kaggle (see get_data.py) and tests on a whole
+phone the model never trained on:
+
+    .venv/bin/python get_data.py    # download the real texts once
+    .venv/bin/python train.py       # v2 experiment, saves model.pkl
+    .venv/bin/python train.py --v1  # the original v1 experiment
 """
 import os, pickle
 import numpy as np
@@ -25,7 +30,8 @@ from sklearn.metrics import f1_score, precision_score, recall_score
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 42
-PH_WEIGHT = 20
+PH_WEIGHT = 20     # each hand-written PH text counts 20x (122 x 20 = ~2.4k)
+REAL_WEIGHT = 2    # each real PH text counts 2x (2.8k x 2 = ~5.6k, about the UCI size)
 
 
 def load():
@@ -61,7 +67,8 @@ def scores(y, p):
     return f1_score(y, p), precision_score(y, p, zero_division=0), recall_score(y, p)
 
 
-def main():
+def v1_experiment():
+    """the original v1 experiment: cross validation on the hand-written PH texts"""
     uci, ph = load()
     print(f"UCI: {len(uci)} texts ({uci.y.mean():.0%} spam)   PH: {len(ph)} texts ({ph.y.mean():.0%} scam)\n")
     folds = list(StratifiedKFold(5, shuffle=True, random_state=SEED).split(ph.text, ph.y))
@@ -88,15 +95,84 @@ def main():
     for name, *_, wtd in rows:
         print(f"  {name:20} precision {wtd[1]:.2f}  recall {wtd[2]:.2f}")
 
-    # final model: best weighted setup, trained on everything
-    best = max(rows, key=lambda r: r[4][0])[0]
-    allx = pd.concat([uci, ph])
-    w = np.r_[np.ones(len(uci)), np.full(len(ph), PH_WEIGHT)]
-    final = fit(models()[best](), allx, w)
+
+def load_real(name):
+    path = os.path.join(HERE, "data", name + ".tsv")
+    if not os.path.exists(path):
+        raise SystemExit("real PH data missing: run  .venv/bin/python get_data.py  first")
+    df = pd.read_csv(path, sep="\t", quoting=3)
+    df["y"] = (df.label == "scam").astype(int)
+    return df[["text", "y"]]
+
+
+def main():
+    """v2: train on real PH texts too, test on a real phone the model never saw"""
+    uci, fake = load()                                   # english + hand-written PH
+    real, test = load_real("real_train"), load_real("real_test")
+    print(f"train: UCI {len(uci)}, hand-written PH {len(fake)}, real PH {len(real)}")
+    print(f"test:  {len(test)} real texts from a different phone ({test.y.mean():.0%} scam)\n")
+
+    # what each setup trains on: (data, weight per text). weights were picked
+    # before looking at the test set: each PH set adds up to roughly the UCI size
+    setups = {
+        "english only":     lambda r, f: [(uci, 1)],
+        "v1: eng+fake PH":  lambda r, f: [(uci, 1), (f, PH_WEIGHT)],
+        "real PH only":     lambda r, f: [(r, 1)],
+        "v2: eng+fake+real": lambda r, f: [(uci, 1), (f, PH_WEIGHT), (r, REAL_WEIGHT)],
+    }
+
+    def train(make, parts):
+        df = pd.concat([d for d, _ in parts])
+        w = np.concatenate([np.full(len(d), wt, dtype=float) for d, wt in parts])
+        return fit(make(), df, w)
+
+    # The real datasets only have texts from companies (banks, telcos, gov) and
+    # spam. Nobody shared their personal chats. So we also check every setup on
+    # the hand-written personal / family texts, with cross validation, and pick
+    # the final model on these cross validation scores only. The test phone is
+    # used once, for the final score.
+    rf = list(StratifiedKFold(5, shuffle=True, random_state=SEED).split(real.text, real.y))
+    ff = list(StratifiedKFold(5, shuffle=True, random_state=SEED).split(fake.text, fake.y))
+    cv, results = {}, {}
+    for name, make in models().items():
+        for setup, parts in setups.items():
+            a, b = [], []
+            for (rt, rv), (ft, fv) in zip(rf, ff):
+                m = train(make, parts(real.iloc[rt], fake.iloc[ft]))
+                a.append(f1_score(real.y.iloc[rv], m.predict(real.text.iloc[rv])))
+                b.append(f1_score(fake.y.iloc[fv], m.predict(fake.text.iloc[fv])))
+            cv[name, setup] = (np.mean(a), np.mean(b))
+            m = train(make, parts(real, fake))
+            results[name, setup] = (m, scores(test.y, m.predict(test.text)))
+
+    print("F1 scores. test phone = real texts from a phone never trained on")
+    print("           cv real / cv hand-written = cross validation (for picking)\n")
+    print(f"{'model':22} {'setup':18} {'test phone':>10} {'cv real':>8} {'cv hand-written':>16}")
+    for (name, setup), (a, b) in cv.items():
+        print(f"{name:22} {setup:18} {results[name, setup][1][0]:10.2f} {a:8.2f} {b:16.2f}")
+
+    best = max(models(), key=lambda n: np.mean(cv[n, "v2: eng+fake+real"]))
+    print(f"\npicked (best average cv, v2 setup): {best}\n")
+    for setup in ("v1: eng+fake PH", "v2: eng+fake+real"):
+        f1, p, r = results[best, setup][1]
+        print(f"  {setup:18} test phone F1 {f1:.2f}  precision {p:.2f}  recall {r:.2f}")
+
+    m = results[best, "v2: eng+fake+real"][0]
+    pred = m.predict(test.text)
+    missed = test[(test.y == 1) & (pred == 0)].text
+    flagged = test[(test.y == 0) & (pred == 1)].text
+    print(f"\nmissed scams: {len(missed)} of {test.y.sum()}")
+    for t in missed.head(5):
+        print("  -", t[:110])
+    print(f"normal texts flagged as scam: {len(flagged)} of {(test.y == 0).sum()}")
+    for t in flagged.head(5):
+        print("  -", t[:110])
+
     with open(os.path.join(HERE, "model.pkl"), "wb") as f:
-        pickle.dump({"name": best, "model": final}, f)
-    print(f"\nsaved model.pkl ({best}, trained on all {len(allx)} texts, PH weighted x{PH_WEIGHT})")
+        pickle.dump({"name": f"{best}, v2", "model": m}, f)
+    print(f"\nsaved model.pkl ({best}, v2 setup; the test phone is NOT in its training data)")
 
 
 if __name__ == "__main__":
-    main()
+    import sys
+    v1_experiment() if "--v1" in sys.argv else main()
